@@ -121,6 +121,63 @@ const DOWNLOAD_OPTIONS = {
   curl: { withValue: 'AbcCdDeEFHKmoPQrtTuUwxXyYz', output: 'o', outputLong: 'output' },
   wget: { withValue: 'aBeilnoOPQtTUwADIRX', output: 'O', outputLong: 'output-document' },
 };
+// Interpreters whose inline code fails (runsInlineCode), anywhere in the text and behind any path.
+const INTERPRETER =
+  /(^|[\s"'(`;|&\\])(?:[^\s"'`;|&()<>]*\/)?(node|nodejs|bun|deno|tsx|ts-node|python[\d.]*|pypy[\d.]*|perl|ruby|php|pwsh|powershell|osascript)(?=$|[\s"';|&)])/gi;
+// Words between a pipe and an interpreter that still leave it reading the pipe: `| env FOO=1 node`.
+const PIPE_WRAPPER = /(?:^|\s)(?:(?:\S*\/)?(?:env|nohup|exec|command|time|nice|stdbuf|timeout)|-\S*|\d\S*|[A-Za-z_]\w*=\S*)$/;
+const NODE_VALUE_OPTIONS = new Set(['require', 'import', 'loader', 'experimental-loader', 'input-type', 'conditions', 'env-file', 'title']);
+const PWSH_VALUE_OPTIONS = new Set(
+  ['ex', 'ep', 'executionpolicy', 'wd', 'workingdirectory', 'of', 'outputformat', 'if', 'inputformat', 'w', 'windowstyle', 'configurationname', 'settingsfile', 'v', 'version'],
+);
+/** How each short-option cluster reads: per character, until one decides. */
+const shortOptions = (word, decide) => {
+  const flags = word.slice(1);
+  for (let i = 0; i < flags.length; i++) {
+    const verdict = decide(flags[i], i === flags.length - 1);
+    if (verdict !== 'next') return verdict;
+  }
+  return undefined;
+};
+const nodeOption = word => {
+  const long = /^--([\w-]+)(=.*)?$/.exec(word);
+  if (long) return ['eval', 'print'].includes(long[1]) ? 'inline' : !long[2] && NODE_VALUE_OPTIONS.has(long[1]) ? 'value' : undefined;
+  return shortOptions(word, (flag, last) => ('ep'.includes(flag) ? 'inline' : 'rC'.includes(flag) ? (last ? 'value' : undefined) : 'next'));
+};
+const pwshOption = word => {
+  const name = word.slice(1).toLowerCase();
+  if (['c', 'e', 'ec', 'cwa', 'commandwithargs'].includes(name)) return 'inline';
+  if (name.length >= 2 && ('command'.startsWith(name) || 'encodedcommand'.startsWith(name))) return 'inline';
+  if ('file'.startsWith(name)) return 'script';
+  return PWSH_VALUE_OPTIONS.has(name) ? 'value' : undefined;
+};
+/** What an option means: 'inline' code, the 'script' comes next, it takes a 'value', or nothing. */
+const INLINE_OPTIONS = {
+  node: nodeOption,
+  nodejs: nodeOption,
+  bun: nodeOption,
+  tsx: nodeOption,
+  'ts-node': nodeOption,
+  python: word =>
+    word.startsWith('--')
+      ? undefined
+      : shortOptions(word, (flag, last) => (flag === 'c' ? 'inline' : flag === 'm' ? 'script' : 'WX'.includes(flag) ? (last ? 'value' : undefined) : 'next')),
+  perl: word => {
+    let skipDigits = false;
+    return shortOptions(word, flag => {
+      if (skipDigits && /\d/.test(flag)) return 'next';
+      skipDigits = flag === 'l';
+      return 'eE'.includes(flag) ? 'inline' : 'IMmxdDi0CF'.includes(flag) ? undefined : 'next';
+    });
+  },
+  ruby: word =>
+    shortOptions(word, (flag, last) => (flag === 'e' ? 'inline' : 'IrCE'.includes(flag) ? (last ? 'value' : undefined) : 'xKTW0Fi'.includes(flag) ? undefined : 'next')),
+  php: word => ('rRBE'.includes(word[1]) ? 'inline' : word === '-f' ? 'script' : ['-d', '-c', '-z'].includes(word) ? 'value' : undefined),
+  pwsh: pwshOption,
+  powershell: pwshOption,
+  osascript: word => (word === '-e' ? 'inline' : ['-l', '-s'].includes(word) ? 'value' : undefined),
+};
+INLINE_OPTIONS.pypy = INLINE_OPTIONS.python;
 const NOT_A_FILE = new Set(['-', '/dev/null']);
 const POWERSHELL_OUT_FILE = /^-OutF/i;
 const REDIRECT = /(\d*)&?>[>|]?\s*(&?)([^\s;&|]*)/g;
@@ -842,12 +899,68 @@ function downloadsToFile(text) {
 }
 
 /**
- * Problems with one hook or MCP command line: the denylist, a download saved to a file, then paths
- * outside the plugin.
+ * The interpreter given inline code in a command, or undefined. The shell checks read shell text,
+ * not JavaScript or Python, so inline code fails however harmless it looks: -e, -c, -r, -Command and
+ * the like, a program read from - or from piped or heredoc input, and `deno eval`. Shells are not
+ * listed: `sh -c` text is shell, which the other checks read. The interpreter is looked for
+ * anywhere in the text, so `bash -c "node -e …"` and `xargs node -e` count too.
+ */
+function runsInlineCode(text) {
+  const joined = text.replace(/\\\n/g, ' ');
+  for (const match of joined.matchAll(INTERPRETER)) {
+    const tool = match[2].toLowerCase();
+    const kind = tool.replace(/[\d.]+$/, '');
+    let before = joined.slice(0, match.index + match[1].length).replace(/["'\\]$/, '').trimEnd();
+    for (let previous; previous !== before; ) [previous, before] = [before, before.replace(PIPE_WRAPPER, '').trimEnd()];
+    const piped = /(^|[^|])\|$/.test(before);
+    const words = joined.slice(match.index + match[0].length).split('\n')[0].split(/[ \t]+/);
+    let script = false;
+    let heredoc = false;
+    let found = false;
+    for (let i = 0; i < words.length && !script && !found; i++) {
+      const word = words[i].replace(/^["']+|["']+$/g, '');
+      // A quote right after the name closes `sh -c "… node"`, unless it also opened it: `"node" -e`.
+      if (words[i] !== '' && word === '') {
+        if (i === 0 && words[0] === match[1]) continue;
+        break;
+      }
+      if (/^(\|\|?|&&?|;|\))/.test(word)) break;
+      if (word === '') continue;
+      if (word.startsWith('<<')) {
+        heredoc = true;
+        break;
+      }
+      if (/^\d*[<>]/.test(word)) {
+        if (/^\d*[<>]+&?$/.test(word)) i++;
+        continue;
+      }
+      if (word === '-') found = true;
+      else if (word === '--') script = true;
+      else if (word.startsWith('-') || (word.startsWith('/') && (kind === 'pwsh' || kind === 'powershell'))) {
+        const option = INLINE_OPTIONS[kind]?.(word);
+        if (option === 'inline') found = true;
+        else if (option === 'script') script = true;
+        else if (option === 'value') i++;
+      } else if (kind === 'deno') {
+        found = word === 'eval';
+        script = true;
+      } else if (kind === 'powershell' && !/\.ps1$/i.test(word)) found = true; // a bare argument is -Command
+      else script = true;
+    }
+    if (found || (!script && (piped || heredoc))) return tool;
+  }
+  return undefined;
+}
+
+/**
+ * Problems with one hook or MCP command line: the denylist, a download saved to a file, inline
+ * interpreter code, then paths outside the plugin.
  */
 function checkCommand(at, text) {
   const problems = DENIED_COMMANDS.filter(([pattern]) => pattern.test(text)).map(([, what]) => `${at} ${what}`);
   if (downloadsToFile(text)) problems.push(`${at} saves downloaded content to a file`);
+  const inline = runsInlineCode(text);
+  if (inline) problems.push(`${at} runs inline ${inline} code; put the code in a file in the plugin`);
   const outside = findOutsidePath(text);
   if (outside) problems.push(`${at} uses a path outside the plugin root: ${outside}`);
   return problems;
