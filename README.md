@@ -83,6 +83,9 @@ Details are in the [Claude Code marketplace reference](https://code.claude.com/d
 
 Run it locally with `node scripts/validate-marketplace.mjs . --check-remote`.
 
+`scripts/verify-vendored.mjs` also compares every package vendored under `plugins/` with its npm
+release. See [CONTRIBUTING](CONTRIBUTING.md#plugins-that-ship-vendored-packages-or-native-binaries).
+
 ## Review
 
 Every change needs an approving review in a pull request. Sign off every commit for the DCO
