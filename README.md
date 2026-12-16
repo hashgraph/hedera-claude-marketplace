@@ -93,15 +93,18 @@ Details are in the [Claude Code marketplace reference](https://code.claude.com/d
 - On a pull request (`--base=origin/main`), an in-repo plugin whose files changed must raise its
   `version` in semver order, so a version never goes down.
 - Hook, MCP server, LSP server and monitor commands don't run downloaded or base64-decoded content
-  in a shell or interpreter, don't save downloaded content to a file, don't use `sudo`, and use no
-  path outside the plugin (see the plugin security policy in [CONTRIBUTING.md](CONTRIBUTING.md)).
+  in a shell or interpreter, don't save downloaded content to a file, don't give inline code to an
+  interpreter (`node -e`, `python3 -c`), don't use `sudo`, and use no path outside the plugin (see
+  the plugin security policy in [CONTRIBUTING.md](CONTRIBUTING.md), which also lists what these
+  checks don't cover).
 
 The job summary lists what each changed plugin runs: MCP and LSP servers, hooks (commands and
-prompts), monitors, `bin/` files, scripts named in skills and HTML comments in Markdown. It
-highlights a new plugin named `hedera-`, `hashgraph-` or `hiero-`, a changed source on an existing
-entry, a new or re-pointed git entry whose owner isn't `hashgraph` or `hiero-ledger`, and a remote
-MCP server on a host the marketplace doesn't already use. These don't fail the run; reviewers check
-them.
+prompts), monitors, `bin/` files, scripts named in skills and HTML comments in Markdown, with the
+plugin files each command uses. It highlights a new or changed file that a command uses, a new or
+changed `bin/` file, a new plugin named `hedera-`, `hashgraph-` or `hiero-`, a changed source on an
+existing entry, a new or re-pointed git entry whose owner isn't `hashgraph` or `hiero-ledger`, and
+a remote MCP server on a host the marketplace doesn't already use. These don't fail the run;
+reviewers check them.
 
 Run it locally with `node scripts/validate-marketplace.mjs . --check-remote --base=origin/main`.
 

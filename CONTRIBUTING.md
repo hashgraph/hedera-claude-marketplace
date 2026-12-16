@@ -60,6 +60,10 @@ CI rejects a hook, MCP server, LSP server or monitor command that:
 - saves downloaded content to a file (`curl -o`, `wget` without `-O -`, `-OutFile`, `> file`,
   `| tee`, `| Out-File`), since a later command or hook could run it
 - pipes base64-decoded content to a shell or interpreter (`base64 -d … | sh`)
+- gives inline code to node, bun, deno, tsx, ts-node, python, perl, ruby, php, pwsh, powershell
+  or osascript (`node -e`, `python3 -c`, `perl -e`, `php -r`, `pwsh -Command`, `deno eval`, or a
+  program read from `-`, a pipe or a heredoc). Put the code in a file in the plugin, where reviewers
+  read it as code. `sh -c` and `bash -c` are fine: their text is shell, which these checks read.
 - uses `sudo`
 - uses an absolute path, a path under `~` or `$HOME`, or a relative path that leaves the plugin
 
@@ -67,7 +71,24 @@ Environment variable values are not checked, so a data folder under `~` is fine.
 
 CI lists everything a plugin can run or show the model in the pull request's job summary, so
 reviewers see it without reading the whole diff: MCP and LSP servers, hooks (commands and prompts),
-monitors, `bin/` files, scripts named in skills and HTML comments in Markdown.
+monitors, `bin/` files, scripts named in skills and HTML comments in Markdown. Each command also
+shows the plugin files it uses, and a new or changed file that a command uses, or a new or changed
+`bin/` file, is highlighted at the top.
+
+### What CI does not check
+
+These checks are a tripwire, not a sandbox. Code-owner review is the gate for what they miss:
+
+- **What plugin files do.** A command that runs `bin/setup.sh` or `servers/a.mjs` passes whatever
+  that file does, including downloading and running code. No static check can read every script,
+  language and binary, so reviewers read the files the summary highlights.
+- **Packages fetched at run time.** `npx`, `uvx` and similar tools install a registry package when
+  the command runs. Pin an exact version; reviewers check the package.
+- **Indirection.** The checks read shell text and don't run a shell parser, so a command built at
+  run time (`$n -e …`, `eval "$(…)"`), an alias, or an environment value such as `NODE_OPTIONS`
+  gets through. Other languages with inline code (`awk`, `sed`, `jq`) are not covered either. For
+  this reason the summary lists every command, and the environment variable names of each MCP
+  server.
 
 ## In the pull request
 
