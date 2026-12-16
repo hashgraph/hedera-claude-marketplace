@@ -21,6 +21,12 @@ To pick up new releases:
 claude plugin marketplace update hedera
 ```
 
+When you want a fixed version, pin a release tag when you add the marketplace:
+
+```bash
+claude plugin marketplace add hashgraph/hedera-claude-marketplace@<tag>
+```
+
 Claude Desktop adds this same GitHub repository as a marketplace.
 
 Devin has no marketplace step. It installs an in-repo plugin folder straight from the repository:
@@ -82,8 +88,8 @@ Details are in the [Claude Code marketplace reference](https://code.claude.com/d
   `ref` and a full `sha`. With `--check-remote`, the tag must resolve to exactly that commit in the
   upstream repository. An `<owner>` that imitates `hashgraph` or `hiero-ledger` (such as
   `hashgraaph` or `hiero-1edger`) fails.
-- Every folder in `plugins/` has an entry, and no folder holds key material, `.env` files or a
-  keystore.
+- Every folder in `plugins/` has an entry and is checked for key material, `.env` files and
+  keystores.
 - On a pull request (`--base=origin/main`), an in-repo plugin whose files changed must raise its
   `version` in semver order, so a version never goes down.
 - Hook, MCP server, LSP server and monitor commands don't run downloaded or base64-decoded content
@@ -101,6 +107,11 @@ Run it locally with `node scripts/validate-marketplace.mjs . --check-remote --ba
 
 ## Review
 
-Maintainers approve every change through [CODEOWNERS](.github/CODEOWNERS). Sign off every commit for
-the DCO (`git commit -s`). Pull request titles must follow
+Every change needs an approving review in a pull request. Sign off every commit for the DCO
+(`git commit -s`). Pull request titles must follow
 [Conventional Commits](https://www.conventionalcommits.org/).
+
+## Security
+
+To report a vulnerability or a malicious plugin, and to see how a plugin is withdrawn, read
+[SECURITY.md](SECURITY.md).
