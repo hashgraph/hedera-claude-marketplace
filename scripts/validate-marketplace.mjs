@@ -977,6 +977,20 @@ function readCapabilities(root, { name, manifestPath, manifest }, files) {
     .filter(file => file.rel.startsWith(`${name}/`))
     .map(file => ({ ...file, rel: file.rel.slice(name.length + 1) }));
   const exists = new Set(own.map(file => file.rel));
+  const binByName = new Map(own.filter(({ rel }) => /^bin\/[^/]+$/.test(rel)).map(({ rel }) => [rel.slice(4), rel]));
+  // The plugin files a command names, under ${CLAUDE_PLUGIN_ROOT}, relative, or by the bare name of a
+  // bin/ file. What those files do is not checked; the summary shows them to reviewers.
+  const filesUsed = text => {
+    const used = new Set();
+    for (const token of text.split(/[\s;&|()<>`"'=]+/)) {
+      if (token === '') continue;
+      const root = PLUGIN_ROOT_VAR.exec(token);
+      const rel = path.posix.normalize(root ? `.${token.slice(root[0].length)}` : token);
+      if (exists.has(rel)) used.add(rel);
+      else if (binByName.has(token)) used.add(binByName.get(token));
+    }
+    return [...used];
+  };
   const problems = [];
   const plugin = {
     name, version: manifest.version, problems, mcp: [], lsp: [], hooks: [], monitors: [], bin: [], apps: [], scripts: [], comments: [],
@@ -1023,7 +1037,7 @@ function readCapabilities(root, { name, manifestPath, manifest }, files) {
       if (command !== undefined) problems.push(...checkCommand(at, [command, ...args].join(' ')));
       const outsideCwd = cwd === undefined ? undefined : findOutsidePath(cwd);
       if (outsideCwd) problems.push(`${at} uses a path outside the plugin root: ${outsideCwd}`);
-      into.push({ file, server, config });
+      into.push({ file, server, config, uses: command === undefined ? [] : filesUsed([command, ...args].join(' ')) });
     }
   };
   for (const { file, value } of configs('mcpServers', ['.mcp.json', 'mcp.json'])) {
@@ -1037,7 +1051,7 @@ function readCapabilities(root, { name, manifestPath, manifest }, files) {
       if (!isObject(node)) return;
       if (typeof node.command === 'string') {
         problems.push(...checkCommand(`${dir}/${file}: hook ${at}`, node.command));
-        plugin.hooks.push({ file, at, command: node.command });
+        plugin.hooks.push({ file, at, command: node.command, uses: filesUsed(node.command) });
       } else if (node.command !== undefined) {
         problems.push(`${dir}/${file}: hook ${at} command must be a string`);
       } else if (typeof node.url === 'string') plugin.hooks.push({ file, at, url: node.url });
@@ -1055,7 +1069,7 @@ function readCapabilities(root, { name, manifestPath, manifest }, files) {
       const at = `${dir}/${file}: monitor ${JSON.stringify(isObject(monitor) && typeof monitor.name === 'string' ? monitor.name : index)}`;
       if (!isObject(monitor) || typeof monitor.command !== 'string') return problems.push(`${at} command must be a string`);
       problems.push(...checkCommand(at, monitor.command));
-      plugin.monitors.push({ file, name: monitor.name ?? String(index), command: monitor.command });
+      plugin.monitors.push({ file, name: monitor.name ?? String(index), command: monitor.command, uses: filesUsed(monitor.command) });
     });
   }
 
@@ -1129,7 +1143,8 @@ function compareWithBase(root, harness, base, { marketplace, local }) {
   } catch {
     return { problems: [`--base: cannot compare plugins/ with ${base}`] };
   }
-  const changed = new Set(changedPaths.filter(Boolean).map(rel => rel.split('/')[1]));
+  const changedFiles = new Set(changedPaths.filter(Boolean));
+  const changed = new Set([...changedFiles].map(rel => rel.split('/')[1]));
 
   const problems = [];
   const highlights = [];
@@ -1193,13 +1208,14 @@ function compareWithBase(root, harness, base, { marketplace, local }) {
     else if (order < 0) problems.push(`plugins/${name}: version went down from ${baseVersion} in ${base} to ${version}`);
     else problems.push(`plugins/${name}: files changed since ${base}, so "version" must be greater than ${baseVersion}`);
   }
-  return { problems, highlights, changes, changed, sourceChanged };
+  return { problems, highlights, changes, changed, changedFiles, sourceChanged };
 }
 
 function renderPlugin({ name, version, mcp, lsp, hooks, monitors, bin, apps, scripts, comments }) {
   const list = (label, items) =>
     items.length > 0 ? [`- ${label}:`, ...items.map(item => `  - ${item}`)] : [`- ${label}: none`];
-  const server = ({ file, server: serverName, config }) => {
+  const uses = files => (files.length > 0 ? `, uses ${files.map(code).join(', ')}` : '');
+  const server = ({ file, server: serverName, config, uses: files }) => {
     const parts = ['type', 'transport', 'command', 'args', 'url', 'cwd']
       .filter(key => config[key] !== undefined && config[key].length !== 0)
       .map(key => `${key} ${key === 'args' ? config.args.map(code).join(' ') : code(config[key])}`);
@@ -1207,7 +1223,7 @@ function renderPlugin({ name, version, mcp, lsp, hooks, monitors, bin, apps, scr
       if (isObject(config[key])) parts.push(`${key} keys ${Object.keys(config[key]).map(code).join(', ') || 'none'}`);
     }
     for (const key of ['auth', 'oauth']) if (config[key] !== undefined) parts.push(`${key} ${code(config[key])}`);
-    return `${code(serverName)} in ${code(file)}: ${parts.join(', ') || 'no command or url'}`;
+    return `${code(serverName)} in ${code(file)}: ${parts.join(', ') || 'no command or url'}${uses(files)}`;
   };
   return [
     `### ${code(name)} ${code(version)}`,
@@ -1218,14 +1234,14 @@ function renderPlugin({ name, version, mcp, lsp, hooks, monitors, bin, apps, scr
       'Hooks',
       hooks.map(hook => {
         const what =
-          hook.command !== undefined ? `command ${code(hook.command)}`
+          hook.command !== undefined ? `command ${code(hook.command)}${uses(hook.uses)}`
           : hook.url !== undefined ? `url ${code(hook.url)}`
           : `prompt ${code(shorten(hook.prompt))}`;
         return `${code(hook.at)} in ${code(hook.file)}: ${what}`;
       }),
     ),
     ...(monitors.length > 0
-      ? list('Monitors', monitors.map(monitor => `${code(monitor.name)} in ${code(monitor.file)}: command ${code(monitor.command)}`))
+      ? list('Monitors', monitors.map(monitor => `${code(monitor.name)} in ${code(monitor.file)}: command ${code(monitor.command)}${uses(monitor.uses)}`))
       : []),
     ...list('Files in bin/', bin.map(code)),
     ...(apps.length > 0 ? list('App files', apps.map(code)) : []),
@@ -1254,6 +1270,27 @@ function renderSummary(base, diff, plugins, git) {
       if (!KNOWN_MCP_HOSTS.includes(host)) {
         highlights.push(`${code(name)} MCP server ${code(server)} connects to ${code(host ?? config.url)}, which is not a known host`);
       }
+    }
+  }
+  // With a base, files that commands use and bin/ files that are new or changed: the command checks
+  // read only the command line, so what these files do is for reviewers to read.
+  for (const { name, mcp, lsp, hooks, monitors, bin } of diff?.changedFiles ? plugins : []) {
+    const changed = rel => diff.changedFiles.has(`plugins/${name}/${rel}`);
+    const named = new Set();
+    const users = [
+      ...mcp.map(({ server, uses }) => [`MCP server ${code(server)}`, uses]),
+      ...lsp.map(({ server, uses }) => [`LSP server ${code(server)}`, uses]),
+      ...hooks.map(({ at, uses = [] }) => [`hook ${code(at)}`, uses]),
+      ...monitors.map(({ name: monitor, uses }) => [`monitor ${code(monitor)}`, uses]),
+    ];
+    for (const [what, uses] of users) {
+      for (const rel of uses.filter(changed)) {
+        named.add(rel);
+        highlights.push(`${code(name)} ${what} uses ${code(rel)}, which is new or changed: read it before approving`);
+      }
+    }
+    for (const rel of bin.filter(rel => changed(rel) && !named.has(rel))) {
+      highlights.push(`${code(name)} ${code(rel)} is new or changed: read it before approving`);
     }
   }
   const lines = ['## Marketplace summary', ''];
